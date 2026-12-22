@@ -10,41 +10,37 @@
   outputs =
     { nixpkgs, nixpkgs-darwin, ... }:
     let
-      inherit (nixpkgs) lib;
+      # The patched source is a single store path shared by all outputs, so
+      # it has to be built on one fixed system. Unpatched 26.11 cannot build
+      # a stdenv on x86_64-darwin, so the patching is done with 26.05.
+      patchSystem = "x86_64-darwin";
 
-      forAllSystems = lib.genAttrs [
-        "x86_64-darwin"
-        "x86_64-linux"
-      ];
-
-      # Unpatched 26.11 cannot build a stdenv on x86_64-darwin, so the
-      # patching itself is done with 26.05.
-      patchedNixpkgs =
-        system:
-        let
-          pkgs = import nixpkgs-darwin {
-            inherit system;
-            config.allowDeprecatedx86_64Darwin = true;
+      patchedSrc =
+        (import nixpkgs-darwin {
+          system = patchSystem;
+          config.allowDeprecatedx86_64Darwin = true;
+        }).applyPatches
+          {
+            name = "nixpkgs-patched";
+            src = nixpkgs;
+            patches = [ ./nixpkgs-x86_64-darwin.patch ];
           };
+
+      # Evaluate the patched flake.nix the way Nix would for a flake input:
+      # `self` is its own outputs plus source info, with outPath pointing at
+      # the patched tree. narHash is dropped since it describes the unpatched one.
+      patched =
+        let
+          outputs = (import "${patchedSrc}/flake.nix").outputs { self = patched; };
         in
-        pkgs.applyPatches {
-          name = "nixpkgs-patched";
-          src = nixpkgs;
-          patches = [ ./nixpkgs-x86_64-darwin.patch ];
+        outputs
+        // removeAttrs nixpkgs.sourceInfo [ "narHash" ]
+        // {
+          _type = "flake";
+          outPath = patchedSrc;
+          inherit outputs;
+          inputs = { };
         };
     in
-    {
-      inherit lib;
-
-      legacyPackages = forAllSystems (
-        system:
-        import (patchedNixpkgs system) {
-          inherit system;
-          config = {
-            allowUnsupportedSystem = true;
-            allowDeprecatedx86_64Darwin = "force";
-          };
-        }
-      );
-    };
+    patched.outputs;
 }
