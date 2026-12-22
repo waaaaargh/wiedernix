@@ -5,7 +5,10 @@
   nixpkgs,
   # Source info used for `lib.trivial.version` etc. (flake input attributes).
   sourceInfo ? { },
-  patches ? [ ./nixpkgs-x86_64-darwin.patch ],
+  patches ? [
+    ./nixpkgs-x86_64-darwin.patch
+    ./nixpkgs-x86_64-darwin-platforms.patch
+  ],
 }:
 
 let
