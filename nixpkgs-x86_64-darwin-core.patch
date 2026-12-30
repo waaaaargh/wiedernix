@@ -1,0 +1,361 @@
+From 1b96918852b9d623bb5a4a6eb1020c4fb4db10f3 Mon Sep 17 00:00:00 2001
+From: x <x@x>
+Date: Mon, 28 Dec 2026 20:24:53 +0100
+Subject: [PATCH 1/8] Revert "stdenv/darwin/stdenv-bootstrap-tools: drop
+ `x86_64-darwin` special case"
+
+This reverts commit ba5aeed0cbf064aa25e40f20484cee4e0dc1888a.
+---
+ pkgs/stdenv/darwin/stdenv-bootstrap-tools.nix | 22 ++++++++++++++-----
+ 1 file changed, 16 insertions(+), 6 deletions(-)
+
+diff --git a/pkgs/stdenv/darwin/stdenv-bootstrap-tools.nix b/pkgs/stdenv/darwin/stdenv-bootstrap-tools.nix
+index 5d49a50c4985..e0909706b1d3 100644
+--- a/pkgs/stdenv/darwin/stdenv-bootstrap-tools.nix
++++ b/pkgs/stdenv/darwin/stdenv-bootstrap-tools.nix
+@@ -49,12 +49,22 @@ stdenv.mkDerivation (finalAttrs: {
+     let
+       inherit (lib) getBin getDev getLib;
+ 
+-      coreutils_ = coreutils.override (prevArgs: {
+-        # We want coreutils without ACL support.
+-        aclSupport = false;
+-        # Cannot use a single binary build, or it gets dynamically linked against gmp.
+-        singleBinary = false;
+-      });
++      coreutils_ =
++        (coreutils.override (prevArgs: {
++          # We want coreutils without ACL support.
++          aclSupport = false;
++          # Cannot use a single binary build, or it gets dynamically linked against gmp.
++          singleBinary = false;
++        })).overrideAttrs
++          (prevAttrs: {
++            # Increase header size to be able to inject extra RPATHs. Otherwise
++            # x86_64-darwin build fails as:
++            #    https://cache.nixos.org/log/g5wyq9xqshan6m3kl21bjn1z88hx48rh-stdenv-bootstrap-tools.drv
++            env = prevAttrs.env // {
++              NIX_LDFLAGS =
++                (prevAttrs.env.NIX_LDFLAGS or prevAttrs.NIX_LDFLAGS or "") + " -headerpad_max_install_names";
++            };
++          });
+ 
+       # Avoid messing with libkrb5 and libnghttp2.
+       curl_ = curlMinimal.override (prevArgs: {
+
+From cd02ac3bb76e88875551504306222de046c87d2e Mon Sep 17 00:00:00 2001
+From: x <x@x>
+Date: Mon, 28 Dec 2026 20:24:53 +0100
+Subject: [PATCH 2/8] Revert "darwin.ICU: drop `x86_64-darwin` support"
+
+This reverts commit fafbfd85dbfb9331b27a888ab0e0c7b246ea161a.
+---
+ .../darwin/by-name/ic/ICU/package.nix         | 74 +++++++++++--------
+ 1 file changed, 42 insertions(+), 32 deletions(-)
+
+diff --git a/pkgs/os-specific/darwin/by-name/ic/ICU/package.nix b/pkgs/os-specific/darwin/by-name/ic/ICU/package.nix
+index 80c8fe633e16..c2551685e717 100644
+--- a/pkgs/os-specific/darwin/by-name/ic/ICU/package.nix
++++ b/pkgs/os-specific/darwin/by-name/ic/ICU/package.nix
+@@ -104,38 +104,48 @@ let
+     ++ lib.optional withStatic "static";
+     outputBin = "dev";
+ 
+-    postPatch = lib.optionalString self.finalPackage.doCheck ''
+-      # Skip test for missing encodingSamples data.
+-      substituteInPlace test/cintltst/ucsdetst.c \
+-        --replace-fail "&TestMailFilterCSS" "NULL"
+-
+-      # Disable failing tests
+-      substituteInPlace test/cintltst/cloctst.c \
+-        --replace-fail 'TESTCASE(TestCanonicalForm);' ""
+-
+-      substituteInPlace test/intltest/rbbitst.cpp \
+-        --replace-fail 'TESTCASE_AUTO(TestExternalBreakEngineWithFakeYue);' ""
+-
+-      # Add missing test data. It’s not included in the source release.
+-      chmod u+w "$NIX_BUILD_TOP/source/icu"
+-      tar -C "$NIX_BUILD_TOP/source" -axf ${lib.escapeShellArg icu78.src} icu/testdata
+-
+-      # Otherwise `make install` is broken.
+-      substituteInPlace Makefile.in \
+-        --replace-fail '$(top_srcdir)/../LICENSE' "$NIX_BUILD_TOP/source/icu/LICENSE"
+-      substituteInPlace config/dist-data.sh \
+-        --replace-fail "\''${top_srcdir}/../LICENSE" "$NIX_BUILD_TOP/source/icu/LICENSE"
+-
+-      # Make sure this ICU build puts C++ symbols in a distinct namespace to avoid symbol clashes with other ICU
+-      # implementations (including both the system ICU and builds of the upstream ICU).
+-      # This breaks binary compatibility for the C++ API, but it’s not ABI stable anyway. Without doing this,
+-      # `dotnet` crashes on macOS 26.4 when linked against `libicucore.A.dylib` from Nixpkgs.
+-      substituteInPlace common/unicode/uvernum.h \
+-        --replace-fail 'U_ICU_VERSION_SUFFIX ' 'U_ICU_VERSION_SUFFIX _nix'
+-      # Only enable symbol renaming for C++ symbols. C symbols need to remain unversioned for compatibility.
+-      substituteInPlace common/unicode/uversion.h \
+-        --replace-fail U_DISABLE_RENAMING 0
+-    '';
++    postPatch =
++      lib.optionalString self.finalPackage.doCheck (
++        ''
++          # Skip test for missing encodingSamples data.
++          substituteInPlace test/cintltst/ucsdetst.c \
++            --replace-fail "&TestMailFilterCSS" "NULL"
++
++          # Disable failing tests
++          substituteInPlace test/cintltst/cloctst.c \
++            --replace-fail 'TESTCASE(TestCanonicalForm);' ""
++
++          substituteInPlace test/intltest/rbbitst.cpp \
++            --replace-fail 'TESTCASE_AUTO(TestExternalBreakEngineWithFakeYue);' ""
++
++          # Add missing test data. It’s not included in the source release.
++          chmod u+w "$NIX_BUILD_TOP/source/icu"
++          tar -C "$NIX_BUILD_TOP/source" -axf ${lib.escapeShellArg icu78.src} icu/testdata
++        ''
++        + lib.optionalString stdenv.hostPlatform.isx86_64 ''
++          # These tests fail under Rosetta 2 with a floating-point exception.
++          substituteInPlace test/intltest/caltest.cpp \
++            --replace-fail 'TESTCASE_AUTO(Test22633RollTwiceGetTimeOverflow);' "" \
++            --replace-fail 'TESTCASE_AUTO(Test22750Roll);' ""
++        ''
++      )
++      + ''
++        # Otherwise `make install` is broken.
++        substituteInPlace Makefile.in \
++          --replace-fail '$(top_srcdir)/../LICENSE' "$NIX_BUILD_TOP/source/icu/LICENSE"
++        substituteInPlace config/dist-data.sh \
++          --replace-fail "\''${top_srcdir}/../LICENSE" "$NIX_BUILD_TOP/source/icu/LICENSE"
++
++        # Make sure this ICU build puts C++ symbols in a distinct namespace to avoid symbol clashes with other ICU
++        # implementations (including both the system ICU and builds of the upstream ICU).
++        # This breaks binary compatibility for the C++ API, but it’s not ABI stable anyway. Without doing this,
++        # `dotnet` crashes on macOS 26.4 when linked against `libicucore.A.dylib` from Nixpkgs.
++        substituteInPlace common/unicode/uvernum.h \
++          --replace-fail 'U_ICU_VERSION_SUFFIX ' 'U_ICU_VERSION_SUFFIX _nix'
++        # Only enable symbol renaming for C++ symbols. C symbols need to remain unversioned for compatibility.
++        substituteInPlace common/unicode/uversion.h \
++          --replace-fail U_DISABLE_RENAMING 0
++      '';
+ 
+     # remove dependency on bootstrap-tools in early stdenv build
+     postInstall =
+
+From c853247ffb3790a95212a84c9b20f537108c954e Mon Sep 17 00:00:00 2001
+From: x <x@x>
+Date: Mon, 28 Dec 2026 20:24:53 +0100
+Subject: [PATCH 3/8] Revert "darwin.diskdev_cmds: drop `x86_64-darwin`
+ support"
+
+This reverts commit f95c28dbb5d5f11f1a02c2f476b55fa70a4fa897.
+---
+ pkgs/os-specific/darwin/by-name/di/diskdev_cmds/meson.build.in | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/pkgs/os-specific/darwin/by-name/di/diskdev_cmds/meson.build.in b/pkgs/os-specific/darwin/by-name/di/diskdev_cmds/meson.build.in
+index ab4a184efaa9..00270488507a 100644
+--- a/pkgs/os-specific/darwin/by-name/di/diskdev_cmds/meson.build.in
++++ b/pkgs/os-specific/darwin/by-name/di/diskdev_cmds/meson.build.in
+@@ -114,6 +114,7 @@ executable(
+     dependencies : [ apfs, libdisk ],
+     include_directories : [ 'edt_fstab', 'fsck.tproj', 'mount_flags_dir' ],
+     install : true,
++    link_args : host_machine.cpu_family() == 'x86_64' ? [ '-Wl,-undefined,dynamic_lookup' ] : [ ],
+     sources : [
+         'edt_fstab/edt_fstab.c',
+         'mount.tproj/mount.c',
+
+From e52fa85258ee02b61924db74d413643dc36e9fa4 Mon Sep 17 00:00:00 2001
+From: x <x@x>
+Date: Mon, 28 Dec 2026 20:24:53 +0100
+Subject: [PATCH 4/8] Revert "darwin.dyld: drop `x86_64-darwin` support"
+
+This reverts commit 08b44da1274f60c609613d5d92a2b307c6b41f7f.
+---
+ pkgs/os-specific/darwin/by-name/dy/dyld/package.nix | 9 +++++++--
+ 1 file changed, 7 insertions(+), 2 deletions(-)
+
+diff --git a/pkgs/os-specific/darwin/by-name/dy/dyld/package.nix b/pkgs/os-specific/darwin/by-name/dy/dyld/package.nix
+index 9a2cd1afa6ea..27ae0af42ab1 100644
+--- a/pkgs/os-specific/darwin/by-name/dy/dyld/package.nix
++++ b/pkgs/os-specific/darwin/by-name/dy/dyld/package.nix
+@@ -35,8 +35,13 @@ let
+         '${Libc}/include/_bounds.h'
+ 
+       mkdir -p "$out/include/System"
+-      for dir in arm machine; do
+-        cp -r '${xnu}/osfmk/'$dir "$out/include/$dir"
++      for dir in arm i386 machine; do
++        mkdir -p "$out/include/$dir"
++        for file in '${xnu}/osfmk/'$dir/*; do
++          name=$(basename "$file")
++          # Skip copying `endian.h` because it conflicts with the SDK, breaking the build on x86_64-darwin.
++          test "$name" != endian.h && cp -r "$file" "$out/include/$dir/$name"
++        done
+         ln -s "$out/include/$dir" "$out/include/System/$dir"
+       done
+ 
+
+From a8ace1d9b3b18f9e1ddffbbdb92d769058bcdd14 Mon Sep 17 00:00:00 2001
+From: x <x@x>
+Date: Mon, 28 Dec 2026 20:24:54 +0100
+Subject: [PATCH 5/8] Revert "darwin.file_cmds: drop `x86_64-darwin` support"
+
+This reverts commit 06add4c94beffca657d93d32fd747924758361c1.
+---
+ pkgs/os-specific/darwin/by-name/fi/file_cmds/package.nix | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/pkgs/os-specific/darwin/by-name/fi/file_cmds/package.nix b/pkgs/os-specific/darwin/by-name/fi/file_cmds/package.nix
+index 8c61f41b7e74..ba754ddee3ee 100644
+--- a/pkgs/os-specific/darwin/by-name/fi/file_cmds/package.nix
++++ b/pkgs/os-specific/darwin/by-name/fi/file_cmds/package.nix
+@@ -70,6 +70,12 @@ let
+       typedef int32_t user32_time_t;
+       typedef int64_t user64_addr_t;
+       typedef int64_t user64_time_t;
++      #elif defined(__x86_64__)
++      /* https://github.com/apple-oss-distributions/xnu/blob/94d3b452840153a99b38a3a9659680b2a006908e/bsd/i386/types.h#L128-L142 */
++      typedef int32_t user32_addr_t;
++      typedef int32_t user32_time_t;
++      typedef int64_t user64_addr_t __attribute__((aligned(8)));
++      typedef int64_t user64_time_t __attribute__((aligned(8)));
+       #else
+       #error "Tried to build file_cmds for an unsupported architecture"
+       #endif
+
+From a387fa9aa9fbc377039c4c130544ba8acf0d40b8 Mon Sep 17 00:00:00 2001
+From: x <x@x>
+Date: Mon, 28 Dec 2026 20:24:54 +0100
+Subject: [PATCH 6/8] Revert "darwin.network_cmds: drop `x86_64-darwin`
+ support"
+
+This reverts commit 0fef4fe6d3c44b3416ceea22790bd2410326b68d.
+---
+ pkgs/os-specific/darwin/by-name/ne/network_cmds/package.nix | 5 +++--
+ 1 file changed, 3 insertions(+), 2 deletions(-)
+
+diff --git a/pkgs/os-specific/darwin/by-name/ne/network_cmds/package.nix b/pkgs/os-specific/darwin/by-name/ne/network_cmds/package.nix
+index 39faf051ad14..51455f86897f 100644
+--- a/pkgs/os-specific/darwin/by-name/ne/network_cmds/package.nix
++++ b/pkgs/os-specific/darwin/by-name/ne/network_cmds/package.nix
+@@ -32,16 +32,17 @@ let
+         '${xnu}/libkern/firehose/firehose_types_private.h' \
+         '${xnu}/libkern/firehose/tracepoint_private.h'
+ 
+-      for dir in arm kern machine; do
++      for dir in arm i386 kern machine; do
+         mkdir -p "$out/include/$dir"
+         for file in '${xnuHeaders}/include/'$dir/*; do
+           name=$(basename "$file")
+-          # Skip copying `endian.h` because it conflicts with the SDK, breaking the build.
++          # Skip copying `endian.h` because it conflicts with the SDK, breaking the build on x86_64-darwin.
+           test "$name" != endian.h && cp -r "$file" "$out/include/$dir/$name"
+         done
+       done
+ 
+       unifdef -x 1 -DKERNEL_PRIVATE -o "$out/include/arm/locks.h" '${xnu}/osfmk/arm/locks.h'
++      unifdef -x 1 -DKERNEL_PRIVATE -o "$out/include/i386/locks.h" '${xnu}/osfmk/i386/locks.h'
+ 
+       install -D -t "$out/include/net" \
+         '${xnuHeaders}/include/net/bpf.h' \
+
+From 62d1447d03c57aa3acce14e70217039ac55a0b73 Mon Sep 17 00:00:00 2001
+From: x <x@x>
+Date: Mon, 28 Dec 2026 20:24:55 +0100
+Subject: [PATCH 7/8] Revert "apple-sdk: drop `x86_64-darwin` support"
+
+This reverts commit c84755936aa28c5e991edc49fcebb3eed38fd46a.
+---
+ pkgs/by-name/ap/apple-sdk/common/plists.nix | 16 ++++++++++------
+ 1 file changed, 10 insertions(+), 6 deletions(-)
+
+diff --git a/pkgs/by-name/ap/apple-sdk/common/plists.nix b/pkgs/by-name/ap/apple-sdk/common/plists.nix
+index 304f02c6ee4d..a79581e7767d 100644
+--- a/pkgs/by-name/ap/apple-sdk/common/plists.nix
++++ b/pkgs/by-name/ap/apple-sdk/common/plists.nix
+@@ -28,24 +28,26 @@ let
+   # These files are all based off of Xcode spec files found in
+   # /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/Library/Xcode/PrivatePlugIns/IDEOSXSupportCore.ideplugin/Contents/Resources.
+ 
+-  # Based off of the "MacOSX Architectures.xcspec" file. All x86 stuff
+-  # is removed because Nixpkgs only supports aarch64-darwin.
++  # Based off of the "MacOSX Architectures.xcspec" file. All i386 stuff
++  # is removed because NixPkgs only supports darwin-x86_64 and darwin-arm64.
+   Architectures = [
+     {
+       Identifier = "Standard";
+       Type = "Architecture";
+-      Name = "Standard Architectures (Apple Silicon)";
++      Name = "Standard Architectures (Apple Silicon, 64-bit Intel)";
+       RealArchitectures = [
+         "arm64"
++        "x86_64"
+       ];
+       ArchitectureSetting = "ARCHS_STANDARD";
+     }
+     {
+       Identifier = "Universal";
+       Type = "Architecture";
+-      Name = "Universal (Apple Silicon)";
++      Name = "Universal (Apple Silicon, 64-bit Intel)";
+       RealArchitectures = [
+         "arm64"
++        "x86_64"
+       ];
+       ArchitectureSetting = "ARCHS_STANDARD_32_64_BIT";
+     }
+@@ -58,16 +60,17 @@ let
+     {
+       Identifier = "Standard64bit";
+       Type = "Architecture";
+-      Name = "Apple Silicon";
++      Name = "Apple Silicon, 64-bit Intel";
+       RealArchitectures = [
+         "arm64"
++        "x86_64"
+       ];
+       ArchitectureSetting = "ARCHS_STANDARD_64_BIT";
+     }
+     {
+       Identifier = stdenvNoCC.hostPlatform.darwinArch;
+       Type = "Architecture";
+-      Name = "Apple Silicon";
++      Name = "Apple Silicon or Intel 64-bit";
+     }
+     {
+       Identifier = "Standard_Including_64_bit";
+@@ -75,6 +78,7 @@ let
+       Name = "Standard Architectures (including 64-bit)";
+       RealArchitectures = [
+         "arm64"
++        "x86_64"
+       ];
+       ArchitectureSetting = "ARCHS_STANDARD_INCLUDING_64_BIT";
+     }
+
+From 7d37500092545bce7b74958e46df2e05dc6101f2 Mon Sep 17 00:00:00 2001
+From: x <x@x>
+Date: Mon, 28 Dec 2026 20:24:55 +0100
+Subject: [PATCH 8/8] Revert "lib/systems/examples: drop `x86_64-darwin`"
+
+This reverts commit 41341de6697fee9b3a29676b90919631dbda197b.
+---
+ lib/systems/examples.nix | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/lib/systems/examples.nix b/lib/systems/examples.nix
+index 1e6b56c90211..a79cf58674cf 100644
+--- a/lib/systems/examples.nix
++++ b/lib/systems/examples.nix
+@@ -316,6 +316,12 @@ rec {
+     platform = { };
+   };
+ 
++  x86_64-darwin = {
++    config = "x86_64-apple-darwin";
++    xcodePlatform = "MacOSX";
++    platform = { };
++  };
++
+   #
+   # UEFI
+   #

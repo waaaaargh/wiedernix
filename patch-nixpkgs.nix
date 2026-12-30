@@ -8,6 +8,9 @@
   patches ? [
     ./nixpkgs-x86_64-darwin.patch
     ./nixpkgs-x86_64-darwin-platforms.patch
+    ./nixpkgs-x86_64-darwin-treewide.patch
+    ./nixpkgs-x86_64-darwin-core.patch
+    ./nixpkgs-x86_64-darwin-tests.patch
   ],
 }:
 
